@@ -2,7 +2,7 @@
 /**
  * Plugin Name: JCQ Booking System
  * Description: White-label appointment & consultation booking system for WordPress with live slot availability, double-booking prevention, email alerts, and [jcq_booking] shortcode.
- * Version: 1.0.1
+ * Version: 1.1.0
  * Author: JCQ Digital
  * Author URI: https://jcqdigital.com/
  */
@@ -20,6 +20,7 @@ class JCQ_Booking_System {
 		add_action( 'admin_menu', array( __CLASS__, 'add_admin_menu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
 		add_action( 'admin_post_jcq_booking_status', array( __CLASS__, 'handle_admin_status' ) );
+		add_action( 'admin_post_jcq_booking_test_email', array( __CLASS__, 'handle_test_email' ) );
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_shortcode( 'jcq_booking', array( __CLASS__, 'render_shortcode' ) );
 	}
@@ -61,18 +62,31 @@ class JCQ_Booking_System {
 	}
 
 	public static function defaults(): array {
+		$admin_email = get_option( 'admin_email' ) ?: 'john@jcqdigital.com';
 		return array(
-			'brand_name'    => 'JCQ Digital',
-			'heading'       => 'Book a Consultation',
-			'subheading'    => 'Pick a service, choose an available date & time slot, and receive instant confirmation.',
-			'primary_color' => '#112d27',
-			'accent_color'  => '#cfff63',
-			'accent_ink'    => '#0b1513',
-			'notify_email'  => get_option( 'admin_email' ) ?: 'john@jcqdigital.com',
-			'services'      => "New Website Discovery Call | 30 mins | Free\nWebsite Redesign Audit | 30 mins | Free\n24/7 AI Chatbot Setup | 30 mins | ₱2,500 Add-On",
-			'days'          => array( '1', '2', '3', '4', '5', '6' ), // 1=Mon .. 7=Sun
-			'slots'         => "09:00 AM\n10:30 AM\n01:30 PM\n03:00 PM\n04:30 PM",
-			'max_per_slot'  => 1,
+			'brand_name'              => 'JCQ Digital',
+			'heading'                 => 'Book a Consultation',
+			'subheading'              => 'Pick a service, choose an available date & time slot, and receive instant confirmation.',
+			'primary_color'           => '#112d27',
+			'accent_color'            => '#cfff63',
+			'accent_ink'              => '#0b1513',
+			'notify_email'            => $admin_email,
+			'notify_cc'               => '',
+			'email_from_name'         => 'JCQ Digital',
+			'email_from_address'      => $admin_email,
+			'notify_admin_enabled'    => 1,
+			'notify_customer_enabled' => 1,
+			'notify_status_enabled'   => 1,
+			'admin_email_subject'     => '[{brand_name} New Booking] {ref} — {service} ({date} {slot})',
+			'admin_email_body'        => "New Booking Received\n\nRef: {ref}\nService: {service}\nDate: {date}\nTime: {slot}\nName: {name}\nEmail: {email}\nPhone: {phone}\nNotes: {notes}",
+			'cust_email_subject'      => '[{brand_name}] Booking Received ({ref})',
+			'cust_email_body'         => "Hi {name},\n\nThank you for booking with {brand_name}!\n\nReference: {ref}\nService: {service}\nDate: {date}\nTime: {slot}\n\nWe will confirm your appointment shortly.",
+			'status_email_subject'    => '[{brand_name}] Booking {status} ({ref})',
+			'status_email_body'       => "Hi {name},\n\nYour booking ({ref}) for {service} on {date} at {slot} has been updated to: {status}.\n\nThank you,\n{brand_name}",
+			'services'                => "New Website Discovery Call | 30 mins | Free\nWebsite Redesign Audit | 30 mins | Free\n24/7 AI Chatbot Setup | 30 mins | ₱2,500 Add-On",
+			'days'                    => array( '1', '2', '3', '4', '5', '6' ), // 1=Mon .. 7=Sun
+			'slots'                   => "09:00 AM\n10:30 AM\n01:30 PM\n03:00 PM\n04:30 PM",
+			'max_per_slot'            => 1,
 		);
 	}
 
@@ -103,20 +117,87 @@ class JCQ_Booking_System {
 
 	public static function sanitize_settings( $input ): array {
 		$d   = self::defaults();
-		$out = array();
+		$out = self::get_settings();
+		$tab = sanitize_key( $input['_jcq_tab'] ?? 'settings' );
+
+		if ( 'notifications' === $tab ) {
+			$out['notify_email']            = sanitize_email( $input['notify_email'] ?? $out['notify_email'] ) ?: $d['notify_email'];
+			$cc_raw                         = array_filter( array_map( 'sanitize_email', array_map( 'trim', explode( ',', (string) ( $input['notify_cc'] ?? '' ) ) ) ) );
+			$out['notify_cc']               = implode( ', ', $cc_raw );
+			$out['email_from_name']         = sanitize_text_field( $input['email_from_name'] ?? $out['email_from_name'] ) ?: $out['brand_name'];
+			$out['email_from_address']      = sanitize_email( $input['email_from_address'] ?? $out['email_from_address'] ) ?: $d['email_from_address'];
+			$out['notify_admin_enabled']    = ! empty( $input['notify_admin_enabled'] ) ? 1 : 0;
+			$out['notify_customer_enabled'] = ! empty( $input['notify_customer_enabled'] ) ? 1 : 0;
+			$out['notify_status_enabled']   = ! empty( $input['notify_status_enabled'] ) ? 1 : 0;
+			$out['admin_email_subject']     = sanitize_text_field( $input['admin_email_subject'] ?? $d['admin_email_subject'] ) ?: $d['admin_email_subject'];
+			$out['admin_email_body']        = sanitize_textarea_field( $input['admin_email_body'] ?? $d['admin_email_body'] ) ?: $d['admin_email_body'];
+			$out['cust_email_subject']      = sanitize_text_field( $input['cust_email_subject'] ?? $d['cust_email_subject'] ) ?: $d['cust_email_subject'];
+			$out['cust_email_body']         = sanitize_textarea_field( $input['cust_email_body'] ?? $d['cust_email_body'] ) ?: $d['cust_email_body'];
+			$out['status_email_subject']    = sanitize_text_field( $input['status_email_subject'] ?? $d['status_email_subject'] ) ?: $d['status_email_subject'];
+			$out['status_email_body']       = sanitize_textarea_field( $input['status_email_body'] ?? $d['status_email_body'] ) ?: $d['status_email_body'];
+			return $out;
+		}
+
 		$out['brand_name']    = sanitize_text_field( $input['brand_name'] ?? $d['brand_name'] );
 		$out['heading']       = sanitize_text_field( $input['heading'] ?? $d['heading'] );
 		$out['subheading']    = sanitize_text_field( $input['subheading'] ?? $d['subheading'] );
 		$out['primary_color'] = sanitize_hex_color( $input['primary_color'] ?? $d['primary_color'] ) ?: $d['primary_color'];
 		$out['accent_color']  = sanitize_hex_color( $input['accent_color'] ?? $d['accent_color'] ) ?: $d['accent_color'];
 		$out['accent_ink']    = sanitize_hex_color( $input['accent_ink'] ?? $d['accent_ink'] ) ?: $d['accent_ink'];
-		$out['notify_email']  = sanitize_email( $input['notify_email'] ?? $d['notify_email'] ) ?: $d['notify_email'];
+		if ( ! empty( $input['notify_email'] ) ) {
+			$out['notify_email'] = sanitize_email( $input['notify_email'] ) ?: $out['notify_email'];
+		}
 		$out['services']      = sanitize_textarea_field( $input['services'] ?? $d['services'] );
 		$out['slots']         = sanitize_textarea_field( $input['slots'] ?? $d['slots'] );
 		$out['max_per_slot']  = max( 1, min( 20, (int) ( $input['max_per_slot'] ?? 1 ) ) );
 		$days                 = is_array( $input['days'] ?? null ) ? array_map( 'strval', $input['days'] ) : array();
 		$out['days']          = array_values( array_intersect( $days, array( '1', '2', '3', '4', '5', '6', '7' ) ) );
 		return $out;
+	}
+
+	private static function format_email_text( string $tpl, array $vars ): string {
+		$search  = array();
+		$replace = array();
+		foreach ( $vars as $k => $v ) {
+			$search[]  = '{' . $k . '}';
+			$replace[] = (string) $v;
+		}
+		return str_replace( $search, $replace, $tpl );
+	}
+
+	private static function build_mail_headers( array $s, string $reply_to = '', bool $include_cc = false ): array {
+		$headers = array();
+		$from_name = trim( (string) ( $s['email_from_name'] ?: $s['brand_name'] ) );
+		$from_addr = sanitize_email( (string) $s['email_from_address'] );
+		if ( $from_addr ) {
+			$headers[] = 'From: ' . $from_name . ' <' . $from_addr . '>';
+		}
+		if ( $reply_to ) {
+			$headers[] = 'Reply-To: ' . $reply_to;
+		}
+		if ( $include_cc && ! empty( $s['notify_cc'] ) ) {
+			foreach ( explode( ',', $s['notify_cc'] ) as $cc ) {
+				$cc = sanitize_email( trim( $cc ) );
+				if ( $cc ) {
+					$headers[] = 'Cc: ' . $cc;
+				}
+			}
+		}
+		return $headers;
+	}
+
+	public static function handle_test_email(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Unauthorized' );
+		}
+		check_admin_referer( 'jcq_booking_test_email' );
+		$s       = self::get_settings();
+		$to      = sanitize_email( (string) ( $_POST['test_to'] ?? $s['notify_email'] ) ) ?: $s['notify_email'];
+		$subject = "[{$s['brand_name']}] Test Booking Notification";
+		$body    = "This is a test email from JCQ Booking System on " . home_url( '/' ) . ".\n\nYour email notification settings are working.";
+		$sent    = wp_mail( $to, $subject, $body, self::build_mail_headers( $s ) );
+		wp_safe_redirect( admin_url( 'admin.php?page=jcq-booking-system&tab=notifications&test_sent=' . ( $sent ? '1' : '0' ) ) );
+		exit;
 	}
 
 	public static function handle_admin_status(): void {
@@ -129,7 +210,26 @@ class JCQ_Booking_System {
 		$id     = (int) ( $_POST['booking_id'] ?? 0 );
 		$status = sanitize_key( $_POST['new_status'] ?? '' );
 		if ( $id > 0 && in_array( $status, array( 'pending', 'confirmed', 'completed', 'cancelled' ), true ) ) {
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM " . self::table_name() . " WHERE id = %d", $id ) );
 			$wpdb->update( self::table_name(), array( 'status' => $status ), array( 'id' => $id ), array( '%s' ), array( '%d' ) );
+			$s = self::get_settings();
+			if ( $row && $row->status !== $status && ! empty( $s['notify_status_enabled'] ) && in_array( $status, array( 'confirmed', 'cancelled' ), true ) ) {
+				$vars = array(
+					'brand_name' => $s['brand_name'],
+					'ref'        => $row->ref_code,
+					'service'    => $row->service,
+					'date'       => $row->booking_date,
+					'slot'       => $row->time_slot,
+					'name'       => $row->customer_name,
+					'email'      => $row->customer_email,
+					'phone'      => $row->customer_phone,
+					'notes'      => $row->notes,
+					'status'     => ucfirst( $status ),
+				);
+				$subj = self::format_email_text( $s['status_email_subject'], $vars );
+				$body = self::format_email_text( $s['status_email_body'], $vars );
+				wp_mail( $row->customer_email, $subj, $body, self::build_mail_headers( $s, $s['notify_email'] ) );
+			}
 		}
 		wp_safe_redirect( admin_url( 'admin.php?page=jcq-booking-system&updated=1' ) );
 		exit;
@@ -139,7 +239,8 @@ class JCQ_Booking_System {
 		self::ensure_table();
 		global $wpdb;
 		$s     = self::get_settings();
-		$tab   = ( 'settings' === ( $_GET['tab'] ?? '' ) ) ? 'settings' : 'bookings';
+		$req_tab = sanitize_key( $_GET['tab'] ?? 'bookings' );
+		$tab     = in_array( $req_tab, array( 'settings', 'notifications' ), true ) ? $req_tab : 'bookings';
 		$opt   = self::OPT_KEY;
 		$table = self::table_name();
 		$rows  = $wpdb->get_results( "SELECT * FROM {$table} ORDER BY booking_date DESC, id DESC LIMIT 100" );
@@ -187,6 +288,7 @@ class JCQ_Booking_System {
 			<nav class="jcq-bk-tabs">
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=jcq-booking-system' ) ); ?>" class="jcq-bk-tab <?php echo 'bookings' === $tab ? 'is-active' : ''; ?>">Bookings (<?php echo count( $rows ); ?>)</a>
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=jcq-booking-system&tab=settings' ) ); ?>" class="jcq-bk-tab <?php echo 'settings' === $tab ? 'is-active' : ''; ?>">Settings &amp; Schedule</a>
+				<a href="<?php echo esc_url( admin_url( 'admin.php?page=jcq-booking-system&tab=notifications' ) ); ?>" class="jcq-bk-tab <?php echo 'notifications' === $tab ? 'is-active' : ''; ?>">Email Notifications</a>
 			</nav>
 
 			<?php if ( 'bookings' === $tab ) : ?>
@@ -230,13 +332,13 @@ class JCQ_Booking_System {
 						</table>
 					<?php endif; ?>
 				</div>
-			<?php else : ?>
+			<?php elseif ( 'settings' === $tab ) : ?>
 				<form method="post" action="options.php" class="jcq-bk-card">
 					<?php settings_fields( 'jcq_booking_group' ); ?>
+					<input type="hidden" name="<?php echo esc_attr( $opt ); ?>[_jcq_tab]" value="settings" />
 					<div class="jcq-bk-field"><label>Brand Name</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[brand_name]" value="<?php echo esc_attr( $s['brand_name'] ); ?>" /></div>
 					<div class="jcq-bk-field"><label>Booking Heading</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[heading]" value="<?php echo esc_attr( $s['heading'] ); ?>" /></div>
 					<div class="jcq-bk-field"><label>Subheading</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[subheading]" value="<?php echo esc_attr( $s['subheading'] ); ?>" /></div>
-					<div class="jcq-bk-field"><label>Notification Email</label><input type="email" name="<?php echo esc_attr( $opt ); ?>[notify_email]" value="<?php echo esc_attr( $s['notify_email'] ); ?>" /></div>
 					<div class="jcq-bk-field"><label>Colors (Primary / Accent / Text on Accent)</label>
 						<div style="display:flex;gap:12px;align-items:center;">
 							<input type="color" name="<?php echo esc_attr( $opt ); ?>[primary_color]" value="<?php echo esc_attr( $s['primary_color'] ); ?>" />
@@ -261,6 +363,49 @@ class JCQ_Booking_System {
 					<div class="jcq-bk-field"><label>Services (one per line: <code>Name | Duration | Price</code>)</label><textarea rows="4" name="<?php echo esc_attr( $opt ); ?>[services]"><?php echo esc_textarea( $s['services'] ); ?></textarea></div>
 					<div class="jcq-bk-field"><label>Time Slots (one per line)</label><textarea rows="5" name="<?php echo esc_attr( $opt ); ?>[slots]"><?php echo esc_textarea( $s['slots'] ); ?></textarea></div>
 					<?php submit_button( 'Save Booking Settings' ); ?>
+				</form>
+			<?php else : ?>
+				<?php if ( isset( $_GET['test_sent'] ) ) : ?>
+					<div class="notice <?php echo '1' === $_GET['test_sent'] ? 'notice-success' : 'notice-error'; ?> is-dismissible" style="margin:0 0 14px;">
+						<p><?php echo '1' === $_GET['test_sent'] ? 'Test notification email sent! Check your inbox (and spam folder).' : 'wp_mail() failed to send the test email. Check your server or SMTP plugin configuration.'; ?></p>
+					</div>
+				<?php endif; ?>
+				<form method="post" action="options.php" class="jcq-bk-card">
+					<?php settings_fields( 'jcq_booking_group' ); ?>
+					<input type="hidden" name="<?php echo esc_attr( $opt ); ?>[_jcq_tab]" value="notifications" />
+					<h2 style="margin-top:0;">Email Delivery &amp; Recipients</h2>
+					<div class="jcq-bk-field"><label>Primary Admin Notification Email</label><input type="email" name="<?php echo esc_attr( $opt ); ?>[notify_email]" value="<?php echo esc_attr( $s['notify_email'] ); ?>" /></div>
+					<div class="jcq-bk-field"><label>Additional CC Recipients (comma-separated, optional)</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[notify_cc]" value="<?php echo esc_attr( $s['notify_cc'] ); ?>" placeholder="team@example.com, assistant@example.com" /></div>
+					<div class="jcq-bk-field"><label>Sender "From" Name</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[email_from_name]" value="<?php echo esc_attr( $s['email_from_name'] ); ?>" /></div>
+					<div class="jcq-bk-field"><label>Sender "From" Email Address</label><input type="email" name="<?php echo esc_attr( $opt ); ?>[email_from_address]" value="<?php echo esc_attr( $s['email_from_address'] ); ?>" /></div>
+
+					<hr style="margin:20px 0;border:0;border-top:1px solid #e2e8f0;" />
+					<h2>Notification Triggers</h2>
+					<div class="jcq-bk-field">
+						<label style="font-weight:500;"><input type="checkbox" name="<?php echo esc_attr( $opt ); ?>[notify_admin_enabled]" value="1" <?php checked( ! empty( $s['notify_admin_enabled'] ) ); ?> /> Send admin alert email on every new booking</label>
+						<label style="font-weight:500;"><input type="checkbox" name="<?php echo esc_attr( $opt ); ?>[notify_customer_enabled]" value="1" <?php checked( ! empty( $s['notify_customer_enabled'] ) ); ?> /> Send instant confirmation email to the customer</label>
+						<label style="font-weight:500;"><input type="checkbox" name="<?php echo esc_attr( $opt ); ?>[notify_status_enabled]" value="1" <?php checked( ! empty( $s['notify_status_enabled'] ) ); ?> /> Email customer when booking status changes to <strong>Confirmed</strong> or <strong>Cancelled</strong></label>
+					</div>
+
+					<hr style="margin:20px 0;border:0;border-top:1px solid #e2e8f0;" />
+					<h2>Email Templates</h2>
+					<p style="font-size:12.5px;color:#475569;">Available placeholders: <code>{brand_name}</code> <code>{ref}</code> <code>{service}</code> <code>{date}</code> <code>{slot}</code> <code>{name}</code> <code>{email}</code> <code>{phone}</code> <code>{notes}</code> <code>{status}</code></p>
+					<div class="jcq-bk-field"><label>Admin Notification Subject</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[admin_email_subject]" value="<?php echo esc_attr( $s['admin_email_subject'] ); ?>" /></div>
+					<div class="jcq-bk-field"><label>Admin Notification Body</label><textarea rows="5" name="<?php echo esc_attr( $opt ); ?>[admin_email_body]"><?php echo esc_textarea( $s['admin_email_body'] ); ?></textarea></div>
+					<div class="jcq-bk-field"><label>Customer Confirmation Subject</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[cust_email_subject]" value="<?php echo esc_attr( $s['cust_email_subject'] ); ?>" /></div>
+					<div class="jcq-bk-field"><label>Customer Confirmation Body</label><textarea rows="5" name="<?php echo esc_attr( $opt ); ?>[cust_email_body]"><?php echo esc_textarea( $s['cust_email_body'] ); ?></textarea></div>
+					<div class="jcq-bk-field"><label>Status Update Subject (Confirmed / Cancelled)</label><input type="text" name="<?php echo esc_attr( $opt ); ?>[status_email_subject]" value="<?php echo esc_attr( $s['status_email_subject'] ); ?>" /></div>
+					<div class="jcq-bk-field"><label>Status Update Body</label><textarea rows="4" name="<?php echo esc_attr( $opt ); ?>[status_email_body]"><?php echo esc_textarea( $s['status_email_body'] ); ?></textarea></div>
+					<?php submit_button( 'Save Notification Settings' ); ?>
+				</form>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="jcq-bk-card">
+					<input type="hidden" name="action" value="jcq_booking_test_email" />
+					<?php wp_nonce_field( 'jcq_booking_test_email' ); ?>
+					<h3 style="margin-top:0;">Send Test Email</h3>
+					<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+						<input type="email" name="test_to" value="<?php echo esc_attr( $s['notify_email'] ); ?>" style="min-width:260px;padding:6px 10px;" required />
+						<button type="submit" class="button button-secondary">Send Test Email</button>
+					</div>
 				</form>
 			<?php endif; ?>
 		</div>
@@ -373,13 +518,30 @@ class JCQ_Booking_System {
 			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 
-		$admin_subject = "[{$s['brand_name']} New Booking] {$ref} — {$service} ({$date} {$slot})";
-		$admin_body    = "New Booking Received\n\nRef: {$ref}\nService: {$service}\nDate: {$date}\nTime: {$slot}\nName: {$name}\nEmail: {$email}\nPhone: {$phone}\nNotes: {$notes}\n";
-		wp_mail( $s['notify_email'], $admin_subject, $admin_body, array( 'Reply-To: ' . $name . ' <' . $email . '>' ) );
+		$vars = array(
+			'brand_name' => $s['brand_name'],
+			'ref'        => $ref,
+			'service'    => $service,
+			'date'       => $date,
+			'slot'       => $slot,
+			'name'       => $name,
+			'email'      => $email,
+			'phone'      => $phone,
+			'notes'      => $notes,
+			'status'     => 'Pending',
+		);
 
-		$cust_subject = "[{$s['brand_name']}] Booking Received ({$ref})";
-		$cust_body    = "Hi {$name},\n\nThank you for booking with {$s['brand_name']}!\n\nReference: {$ref}\nService: {$service}\nDate: {$date}\nTime: {$slot}\n\nWe will confirm your appointment shortly.\n";
-		wp_mail( $email, $cust_subject, $cust_body );
+		if ( ! empty( $s['notify_admin_enabled'] ) ) {
+			$admin_subject = self::format_email_text( $s['admin_email_subject'], $vars );
+			$admin_body    = self::format_email_text( $s['admin_email_body'], $vars );
+			wp_mail( $s['notify_email'], $admin_subject, $admin_body, self::build_mail_headers( $s, $name . ' <' . $email . '>', true ) );
+		}
+
+		if ( ! empty( $s['notify_customer_enabled'] ) ) {
+			$cust_subject = self::format_email_text( $s['cust_email_subject'], $vars );
+			$cust_body    = self::format_email_text( $s['cust_email_body'], $vars );
+			wp_mail( $email, $cust_subject, $cust_body, self::build_mail_headers( $s, $s['notify_email'] ) );
+		}
 
 		return new WP_REST_Response( array(
 			'ok'      => true,
