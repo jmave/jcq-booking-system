@@ -2,7 +2,7 @@
 /**
  * Plugin Name: JCQ Booking System
  * Description: White-label appointment & consultation booking system for WordPress with live slot availability, double-booking prevention, email alerts, and [jcq_booking] shortcode.
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: JCQ Digital
  * Author URI: https://jcqdigital.com/
  */
@@ -420,7 +420,7 @@ class JCQ_Booking_System {
 				<h3><?php echo esc_html( $s['heading'] ); ?></h3>
 				<p><?php echo esc_html( $s['subheading'] ); ?></p>
 			</div>
-			<form class="jcq-bk-form" id="jcq-booking-form">
+			<form class="jcq-bk-form" id="jcq_booking_form">
 				<div class="jcq-bk-row">
 					<div>
 						<label class="jcq-bk-lbl" for="jcq_bk_service">Select Service *</label>
@@ -466,80 +466,88 @@ class JCQ_Booking_System {
 		</div>
 		<script>
 		(function () {
-			const dateEl = document.getElementById('jcq_bk_date');
-			const slotsWrap = document.getElementById('jcq_bk_slots');
-			const slotInput = document.getElementById('jcq_bk_slot');
-			const form = document.getElementById('jcq_booking_form');
-			const statusEl = document.getElementById('jcq_bk_status');
-			if (!dateEl || !form) return;
-
-			async function loadSlots() {
-				slotInput.value = '';
-				slotsWrap.textContent = 'Checking availability...';
-				try {
-					const r = await fetch(<?php echo wp_json_encode( $slots_url ); ?> + '?date=' + encodeURIComponent(dateEl.value));
-					const d = await r.json();
-					slotsWrap.innerHTML = '';
-					if (d.closed || !d.slots || !d.slots.length) {
-						slotsWrap.textContent = 'Closed on this day. Please choose another date.';
+			function initJcqBooking() {
+				const dateEl = document.getElementById('jcq_bk_date');
+				const slotsWrap = document.getElementById('jcq_bk_slots');
+				const slotInput = document.getElementById('jcq_bk_slot');
+				const form = document.getElementById('jcq_booking_form');
+				const statusEl = document.getElementById('jcq_bk_status');
+				if (!dateEl || !form) return;
+				const slotsBase = <?php echo wp_json_encode( $slots_url ); ?>;
+				const bookUrl = <?php echo wp_json_encode( $book_url ); ?>;
+				async function loadSlots() {
+					slotInput.value = '';
+					slotsWrap.textContent = 'Checking availability...';
+					try {
+						const u = new URL(slotsBase, window.location.origin);
+						u.searchParams.set('date', dateEl.value);
+						const r = await fetch(u.toString());
+						const d = await r.json();
+						slotsWrap.innerHTML = '';
+						if (d.closed || !d.slots || !d.slots.length) {
+							slotsWrap.textContent = 'Closed on this day. Please choose another date.';
+							return;
+						}
+						d.slots.forEach((sl) => {
+							const b = document.createElement('button');
+							b.type = 'button';
+							b.className = 'jcq-bk-slot';
+							b.textContent = sl.label;
+							b.disabled = !sl.available;
+							b.addEventListener('click', () => {
+								slotsWrap.querySelectorAll('.jcq-bk-slot').forEach(x => x.classList.remove('is-selected'));
+								b.classList.add('is-selected');
+								slotInput.value = sl.label;
+							});
+							slotsWrap.appendChild(b);
+						});
+					} catch (e) {
+						slotsWrap.textContent = 'Could not load slots. Please refresh.';
+					}
+				}
+				dateEl.addEventListener('change', loadSlots);
+				loadSlots();
+				form.addEventListener('submit', async (e) => {
+					e.preventDefault();
+					statusEl.className = 'jcq-bk-msg';
+					if (!slotInput.value) {
+						statusEl.textContent = 'Please select an available time slot.';
+						statusEl.classList.add('is-err');
 						return;
 					}
-					d.slots.forEach((sl) => {
-						const b = document.createElement('button');
-						b.type = 'button';
-						b.className = 'jcq-bk-slot';
-						b.textContent = sl.label;
-						b.disabled = !sl.available;
-						b.addEventListener('click', () => {
-							slotsWrap.querySelectorAll('.jcq-bk-slot').forEach(x => x.classList.remove('is-selected'));
-							b.classList.add('is-selected');
-							slotInput.value = sl.label;
+					const btn = document.getElementById('jcq_bk_submit');
+					btn.disabled = true;
+					try {
+						const r = await fetch(bookUrl, {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								service: document.getElementById('jcq_bk_service').value,
+								date: dateEl.value,
+								slot: slotInput.value,
+								name: document.getElementById('jcq_bk_name').value.trim(),
+								email: document.getElementById('jcq_bk_email').value.trim(),
+								phone: document.getElementById('jcq_bk_phone').value.trim(),
+								notes: document.getElementById('jcq_bk_notes').value.trim()
+							})
 						});
-						slotsWrap.appendChild(b);
-					});
-				} catch (e) {
-					slotsWrap.textContent = 'Could not load slots. Please refresh.';
-				}
+						const d = await r.json();
+						statusEl.textContent = d.message || 'Done';
+						statusEl.classList.add(d.ok ? 'is-ok' : 'is-err');
+						if (d.ok) { form.reset(); dateEl.value = <?php echo wp_json_encode( $today ); ?>; loadSlots(); }
+					} catch (err) {
+						statusEl.textContent = 'Connection error. Please try again.';
+						statusEl.classList.add('is-err');
+					} finally {
+						btn.disabled = false;
+					}
+				});
 			}
-
-			dateEl.addEventListener('change', loadSlots);
-			loadSlots();
-
-			form.addEventListener('submit', async (e) => {
-				e.preventDefault();
-				statusEl.className = 'jcq-bk-msg';
-				if (!slotInput.value) {
-					statusEl.textContent = 'Please select an available time slot.';
-					statusEl.classList.add('is-err');
-					return;
-				}
-				const btn = document.getElementById('jcq_bk_submit');
-				btn.disabled = true;
-				try {
-					const r = await fetch(<?php echo wp_json_encode( $book_url ); ?>, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							service: document.getElementById('jcq_bk_service').value,
-							date: dateEl.value,
-							slot: slotInput.value,
-							name: document.getElementById('jcq_bk_name').value.trim(),
-							email: document.getElementById('jcq_bk_email').value.trim(),
-							phone: document.getElementById('jcq_bk_phone').value.trim(),
-							notes: document.getElementById('jcq_bk_notes').value.trim()
-						})
-					});
-					const d = await r.json();
-					statusEl.textContent = d.message || 'Done';
-					statusEl.classList.add(d.ok ? 'is-ok' : 'is-err');
-					if (d.ok) { form.reset(); dateEl.value = <?php echo wp_json_encode( $today ); ?>; loadSlots(); }
-				} catch (err) {
-					statusEl.textContent = 'Connection error. Please try again.';
-					statusEl.classList.add('is-err');
-				} finally {
-					btn.disabled = false;
-				}
-			});
+			if (document.readyState === 'loading') {
+				document.addEventListener('DOMContentLoaded', initJcqBooking);
+			} else {
+				initJcqBooking();
+			}
 		})();
 		</script>
 		<?php
